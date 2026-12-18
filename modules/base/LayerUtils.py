@@ -17,7 +17,7 @@ from qgis.core import (
     QgsFeature,
     QgsField
 )
-
+from qgis.PyQt.QtCore import QMetaType
 
 class LayerUtils:
 
