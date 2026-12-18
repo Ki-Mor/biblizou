@@ -50,30 +50,26 @@ def _collect_groups(layer: QgsVectorLayer) -> dict:
         groups.setdefault(grp, set()).add((stg, stn))
     return groups
 
-def _build_source_columns(sources: list) -> str:
-    """Une colonne 0/1 par couche source, pour l'espèce s.cd_ref."""
+def _build_prov_wide(sources: list) -> str:
+    """Une colonne par source, agrégée par cd_ref (fusion des synonymes)."""
     parts = []
     for src in sources:
-        lit = src.replace("'", "''")
         name = src.replace('"', '""')
-        parts.append(
-            ", EXISTS (SELECT 1 FROM prov WHERE prov.cd_ref = s.cd_ref "
-            f"AND prov.couche_source = '{lit}') AS \"{name}\"")
-    prov_cte, src_cols = "", ""
-    if sources and sources_id and taxref_id:
-        prov_cte = (
-            ", prov AS (SELECT COALESCE(NULLIF(x.referenceId, ''), "
-            "CAST(p.cd_nom AS TEXT)) AS cd_ref, p.couche_source "
-            f'FROM "{sources_id}" p '
-            f'LEFT JOIN "{taxref_id}" x '
-            "ON CAST(x.id AS TEXT) = CAST(p.cd_nom AS TEXT))")
-        src_cols = _build_source_columns(sources)
+        parts.append(f'MAX("{name}") AS "{name}"')
+    return ", ".join(parts)
+
+
+def _build_source_columns(sources: list) -> str:
+    """Colonnes de provenance du SELECT final (lues dans pw)."""
+    parts = []
+    for src in sources:
+        name = src.replace('"', '""')
+        parts.append(f', COALESCE(pw."{name}", 0) AS "{name}"')
     return "".join(parts)
 
 def _build_sql_query(group_name: str, type_names: set, vern_fld: str,
                      layer_id: str, has_patri: bool = False,
-                     sources: list = None, sources_id: str = "",
-                     taxref_id: str = "") -> str:
+                     sources: list = None, sources_id: str = "") -> str:
     """Construire la requête SQL pivot d'un groupe taxonomique."""
     case_parts = []
     for stg, stn in sorted(type_names):
@@ -96,14 +92,11 @@ def _build_sql_query(group_name: str, type_names: set, vern_fld: str,
     patri_species = ", MAX(patri) AS patri" if has_patri else ""
     patri_sql = "s.patri AS patri, " if has_patri else ""
 
-    prov_cte, src_cols = "", ""
-    if sources and sources_id and taxref_id:
-        prov_cte = (
-            ", prov AS (SELECT COALESCE(NULLIF(x.referenceId, ''), "
-            "CAST(p.cd_nom AS TEXT)) AS cd_ref, p.couche_source "
-            f'FROM "{sources_id}" p '
-            f'LEFT JOIN "{taxref_id}" x '
-            "ON CAST(x.id AS TEXT) = CAST(p.cd_nom AS TEXT))")
+    prov_cte, src_cols, prov_join = "", "", ""
+    if sources and sources_id:
+        prov_cte = (f", pw AS (SELECT cd_ref, {_build_prov_wide(sources)} "
+                    f'FROM "{sources_id}" GROUP BY cd_ref)')
+        prov_join = " LEFT JOIN pw ON pw.cd_ref = s.cd_ref"
         src_cols = _build_source_columns(sources)
 
     return (
@@ -118,18 +111,17 @@ def _build_sql_query(group_name: str, type_names: set, vern_fld: str,
         "NULLIF(TRIM(statusRemarks), '') AS remarque "
         f'FROM "{layer_id}" WHERE {where}){prov_cte} '
         f'SELECT s.cd_ref, s.nom_latin, s.nom_vernaculaire, {patri_sql}{cols}{src_cols} '
-        'FROM species s LEFT JOIN statuts t ON t.cd_ref = s.cd_ref '
+        f'FROM species s LEFT JOIN statuts t ON t.cd_ref = s.cd_ref{prov_join} '
         'GROUP BY s.cd_ref '
         'ORDER BY s.nom_latin'
     )
 
 def _build_pivot_layer(group_name: str, type_names: set, vern_fld: str,
                        layer_id: str, has_patri: bool = False,
-                       sources: list = None, sources_id: str = "",
-                       taxref_id: str = "") -> QgsVectorLayer:
+                       sources: list = None, sources_id: str = "") -> QgsVectorLayer:
     """Construit la couche virtuelle pivot d'un groupe de statuts."""
     query = _build_sql_query(group_name, type_names, vern_fld, layer_id,
-                             has_patri, sources, sources_id, taxref_id)
+                             has_patri, sources, sources_id)
     return QgsVectorLayer(f"?query={quote(query)}",
                           f"Statuts_Pivot_{_sanitize_layer_name(group_name)}",
                           "virtual")
@@ -175,21 +167,21 @@ def run(gpkg_path: str, layer_name: str,
     if not groups_types:
         return False, "Aucun statut exploitable dans la table."
 
+    sources, src_id = [], ""
     src_layer = LayerUtils.load_from_gpkg(gpkg_path, "data_taxref_sources")
-    taxref_layer = LayerUtils.load_from_gpkg(gpkg_path, "data_taxref")
-    sources, src_id, taxref_id = [], "", ""
-    if src_layer is not None and taxref_layer is not None:
+
+    if src_layer is not None:
         LayerUtils.replace_layer_in_project(src_layer)
-        LayerUtils.replace_layer_in_project(taxref_layer)
-        sources = sorted({f["couche_source"] for f in src_layer.getFeatures()})
-        src_id, taxref_id = src_layer.id(), taxref_layer.id()
+        sources = [f.name() for f in src_layer.fields()
+                   if f.name() not in ("fid", "cd_nom", "cd_ref")]
+        src_id = src_layer.id()
 
     created = 0
 
     for group_name, type_names in groups_types.items():
         vlayer = _build_pivot_layer(group_name, type_names, vern_fld,
                                     layer_status.id(), has_patri,
-                                    sources, src_id, taxref_id)
+                                    sources, src_id)
 
         if not vlayer.isValid():
             log(f"StatutsPivot : requête pivot invalide pour le groupe '{group_name}'")

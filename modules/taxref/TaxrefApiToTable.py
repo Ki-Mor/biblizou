@@ -187,9 +187,15 @@ class TaxrefApiToTable(QObject):
             new_pairs = {(int(c), couche)
                          for couche, codes_src in sources.items()
                          for c in codes_src if c in ids_in_table}
+
+            ref_of = {}
+            for r in results_final:
+                cid = _clean_id(r.get("id"))
+                ref_of[cid] = _clean_id(r.get("referenceId")) or cid
+
             ok_src, err_src = LayerUtils.save_sources(
                 self.gpkg_path, new_pairs, set(sources.keys()),
-                "append" if mode == "append" else "overwrite")
+                "append" if mode == "append" else "overwrite", ref_of)
 
             if mode == "append":
                 msg = (f"{n_new} nouveaux taxons ajoutés à data_taxref "

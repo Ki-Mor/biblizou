@@ -143,33 +143,43 @@ class LayerUtils:
 
     @staticmethod
     def save_sources(gpkg_path: str, new_pairs, run_layers, mode: str,
+                     ref_of: dict,
                      name: str = "data_taxref_sources") -> tuple[bool, str]:
-        """Écrit la table de provenance (cd_nom, couche_source).
+        """Table large : cd_nom, cd_ref, puis une colonne 0/1 par couche source.
 
-        new_pairs : ensemble de couples (cd_nom, couche_source) du run.
-        run_layers : noms de couches traitées dans ce run.
-        mode : "overwrite" (repart de zéro) ou "append" (garde les autres couches).
+        new_pairs : ensemble de (cd_nom, couche_source) du run.
+        ref_of : {cd_nom (str): cd_ref (str)}.
         """
+        fixed = {"fid", "cd_nom", "cd_ref"}
         kept = set()
         if mode == "append":
             old = LayerUtils.load_from_gpkg(gpkg_path, name)
             if old is not None:
-                kept = {(f["cd_nom"], f["couche_source"])
-                        for f in old.getFeatures()
-                        if f["couche_source"] not in run_layers}
+                cols = [f.name() for f in old.fields()
+                        if f.name() not in fixed
+                        and f.name() not in run_layers]
+                for feat in old.getFeatures():
+                    for col in cols:
+                        if feat[col] == 1:
+                            kept.add((int(feat["cd_nom"]), col))
         all_pairs = kept | set(new_pairs)
+        layers = sorted({c for _, c in all_pairs} | set(run_layers))
+        by_cd = {}
+        for cd, couche in all_pairs:
+            by_cd.setdefault(cd, set()).add(couche)
 
         mem = QgsVectorLayer("None", name, "memory")
-        mem.dataProvider().addAttributes([
-            QgsField("cd_nom", QMetaType.Type.Int),
-            QgsField("couche_source", QMetaType.Type.QString),
-        ])
+        fields = [QgsField("cd_nom", QMetaType.Type.Int),
+                  QgsField("cd_ref", QMetaType.Type.QString)]
+        fields += [QgsField(c, QMetaType.Type.Int) for c in layers]
+        mem.dataProvider().addAttributes(fields)
         mem.updateFields()
 
         feats = []
-        for cd_nom, couche in all_pairs:
+        for cd in sorted(by_cd):
             feat = QgsFeature(mem.fields())
-            feat.setAttributes([cd_nom, couche])
+            feat.setAttributes([cd, ref_of.get(str(cd), str(cd))]
+                               + [1 if c in by_cd[cd] else 0 for c in layers])
             feats.append(feat)
         mem.dataProvider().addFeatures(feats)
 
