@@ -95,6 +95,17 @@ def _build_sql_query(group_name: str, type_names: set, vern_fld: str,
         where = f"TRIM({GROUP_FIELD}) = '{group_esc}'"
     patri_species = ", MAX(patri) AS patri" if has_patri else ""
     patri_sql = "s.patri AS patri, " if has_patri else ""
+
+    prov_cte, src_cols = "", ""
+    if sources and sources_id and taxref_id:
+        prov_cte = (
+            ", prov AS (SELECT COALESCE(NULLIF(x.referenceId, ''), "
+            "CAST(p.cd_nom AS TEXT)) AS cd_ref, p.couche_source "
+            f'FROM "{sources_id}" p '
+            f'LEFT JOIN "{taxref_id}" x '
+            "ON CAST(x.id AS TEXT) = CAST(p.cd_nom AS TEXT))")
+        src_cols = _build_source_columns(sources)
+
     return (
         'WITH species AS ('
         'SELECT cd_ref, '
