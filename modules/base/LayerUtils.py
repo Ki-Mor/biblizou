@@ -140,3 +140,37 @@ class LayerUtils:
             return None
 
         return temp
+
+    @staticmethod
+    def save_sources(gpkg_path: str, new_pairs, run_layers, mode: str,
+                     name: str = "data_taxref_sources") -> tuple[bool, str]:
+        """Écrit la table de provenance (cd_nom, couche_source).
+
+        new_pairs : ensemble de couples (cd_nom, couche_source) du run.
+        run_layers : noms de couches traitées dans ce run.
+        mode : "overwrite" (repart de zéro) ou "append" (garde les autres couches).
+        """
+        kept = set()
+        if mode == "append":
+            old = LayerUtils.load_from_gpkg(gpkg_path, name)
+            if old is not None:
+                kept = {(f["cd_nom"], f["couche_source"])
+                        for f in old.getFeatures()
+                        if f["couche_source"] not in run_layers}
+        all_pairs = kept | set(new_pairs)
+
+        mem = QgsVectorLayer("None", name, "memory")
+        mem.dataProvider().addAttributes([
+            QgsField("cd_nom", QMetaType.Type.Int),
+            QgsField("couche_source", QMetaType.Type.QString),
+        ])
+        mem.updateFields()
+
+        feats = []
+        for cd_nom, couche in all_pairs:
+            feat = QgsFeature(mem.fields())
+            feat.setAttributes([cd_nom, couche])
+            feats.append(feat)
+        mem.dataProvider().addFeatures(feats)
+
+        return LayerUtils.save_to_gpkg(mem, gpkg_path)
