@@ -59,8 +59,9 @@ def _build_sql_query(group_name: str, type_names: set, vern_fld: str,
         stg_esc = stg.replace("'", "''")
         stn_esc = stn.replace("'", "''")
         case_parts.append(
-            f"MAX(CASE WHEN statusTypeGroup = '{stg_esc}' "
-            f"AND statusTypeName = '{stn_esc}' THEN statusCode END) "
+            f"GROUP_CONCAT(CASE WHEN t.statusTypeGroup = '{stg_esc}' "
+            f"AND t.statusTypeName = '{stn_esc}' "
+            f"THEN t.statusCode || COALESCE(' (' || t.remarque || ')', '') END, ' ; ') "
             f'AS "{alias}"'
         )
     cols = ", ".join(case_parts)
@@ -70,16 +71,23 @@ def _build_sql_query(group_name: str, type_names: set, vern_fld: str,
     else:
         group_esc = group_name.replace("'", "''")
         where = f"TRIM({GROUP_FIELD}) = '{group_esc}'"
-    patri_sql = "MAX(patri) AS patri, " if has_patri else ""
+    patri_species = ", MAX(patri) AS patri" if has_patri else ""
+    patri_sql = "s.patri AS patri, " if has_patri else ""
     return (
+        'WITH species AS ('
         'SELECT cd_ref, '
         'COALESCE(MAX(CASE WHEN cdnom = cd_ref THEN scientificName END), '
         'MAX(scientificName)) AS nom_latin, '
-        f'MAX("{safe_vern}") AS nom_vernaculaire, {patri_sql}{cols} '
-        f'FROM "{layer_id}" '
-        f"WHERE {where} "
-        'GROUP BY cd_ref '
-        'ORDER BY nom_latin'
+        f'MAX("{safe_vern}") AS nom_vernaculaire{patri_species} '
+        f'FROM "{layer_id}" WHERE {where} GROUP BY cd_ref), '
+        'statuts AS ('
+        'SELECT DISTINCT cd_ref, statusTypeGroup, statusTypeName, statusCode, '
+        "NULLIF(TRIM(statusRemarks), '') AS remarque "
+        f'FROM "{layer_id}" WHERE {where}) '
+        f'SELECT s.cd_ref, s.nom_latin, s.nom_vernaculaire, {patri_sql}{cols} '
+        'FROM species s LEFT JOIN statuts t ON t.cd_ref = s.cd_ref '
+        'GROUP BY s.cd_ref '
+        'ORDER BY s.nom_latin'
     )
 
 def _build_pivot_layer(group_name: str, type_names: set, vern_fld: str,
