@@ -203,7 +203,9 @@ class TaxrefApiToTable(QObject):
                 msg += " Arrêt anticipé : l'API ne répond plus."
             if self._load_in_project():
                 msg += " Couche data_taxref chargée dans le projet."
-            if not ok_src:
+            if ok_src:
+                msg += f" Provenance : {len(new_pairs)} couples enregistrés."
+            else:
                 msg += f" Provenance non enregistrée : {err_src}"
 
             return True, msg
