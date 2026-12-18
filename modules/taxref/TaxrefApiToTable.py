@@ -75,9 +75,13 @@ class TaxrefApiToTable(QObject):
                 + self._fetch_with_split(batch[mid:], state))
 
     def _load_in_project(self):
-        """Charge data_taxref depuis le GeoPackage dans le projet."""
-        layer = LayerUtils.load_from_gpkg(self.gpkg_path, "data_taxref")
-        return layer is not None and LayerUtils.replace_layer_in_project(layer)
+        """Charge data_taxref et data_taxref_sources dans le projet."""
+        ok = False
+        for name in ("data_taxref", "data_taxref_sources"):
+            layer = LayerUtils.load_from_gpkg(self.gpkg_path, name)
+            if layer is not None and LayerUtils.replace_layer_in_project(layer):
+                ok = True
+        return ok
 
     def run(self, layer_config, mode="overwrite"):
         """
@@ -104,7 +108,8 @@ class TaxrefApiToTable(QObject):
                                                   "data_taxref")
             if old_layer is not None:
                 old_names = [f.name() for f in old_layer.fields()
-                             if f.name() != "fid"]
+                             if f.name() != "fid"
+                             and not f.name().startswith("src_")]
                 for feat in old_layer.getFeatures():
                     row = {n: ("" if feat[n] is None or feat[n] == NULL
                                else str(feat[n])) for n in old_names}
@@ -152,14 +157,7 @@ class TaxrefApiToTable(QObject):
             results_final = results
             n_new = len(results)
 
-        sources = collect_cdnom_sources(layer_config)
-        all_keys.update(sources)
-        for res in results_final:
-            key = _clean_id(res.get("id"))
-            for col, codes_src in sources.items():
-                res[col] = "1" if key in codes_src else ""
-        sorted_keys = (sorted(k for k in all_keys if not k.startswith("src_"))
-                       + sorted(k for k in all_keys if k.startswith("src_")))
+        sorted_keys = sorted(all_keys)
 
         if 'cdNom' in sorted_keys:
             sorted_keys.insert(0, sorted_keys.pop(sorted_keys.index('cdNom')))
@@ -183,6 +181,22 @@ class TaxrefApiToTable(QObject):
         if success:
             self.status_changed.emit(
                 "Table data_taxref enregistrée avec succès.")
+
+            sources = collect_cdnom_sources(layer_config)
+            ids_in_table = {_clean_id(r.get("id")) for r in results_final}
+            new_pairs = {(int(c), couche)
+                         for couche, codes_src in sources.items()
+                         for c in codes_src if c in ids_in_table}
+
+            ref_of = {}
+            for r in results_final:
+                cid = _clean_id(r.get("id"))
+                ref_of[cid] = _clean_id(r.get("referenceId")) or cid
+
+            ok_src, err_src = LayerUtils.save_sources(
+                self.gpkg_path, new_pairs, set(sources.keys()),
+                "append" if mode == "append" else "overwrite", ref_of)
+
             if mode == "append":
                 msg = (f"{n_new} nouveaux taxons ajoutés à data_taxref "
                        f"({len(results_final)} au total).")
@@ -195,6 +209,11 @@ class TaxrefApiToTable(QObject):
                 msg += " Arrêt anticipé : l'API ne répond plus."
             if self._load_in_project():
                 msg += " Couche data_taxref chargée dans le projet."
+            if ok_src:
+                msg += f" Provenance : {len(new_pairs)} couples enregistrés."
+            else:
+                msg += f" Provenance non enregistrée : {err_src}"
+
             return True, msg
         else:
             return False, f"Erreur de sauvegarde : {err_msg}"

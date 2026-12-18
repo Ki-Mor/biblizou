@@ -17,7 +17,7 @@ from qgis.core import (
     QgsFeature,
     QgsField
 )
-
+from qgis.PyQt.QtCore import QMetaType
 
 class LayerUtils:
 
@@ -140,3 +140,47 @@ class LayerUtils:
             return None
 
         return temp
+
+    @staticmethod
+    def save_sources(gpkg_path: str, new_pairs, run_layers, mode: str,
+                     ref_of: dict,
+                     name: str = "data_taxref_sources") -> tuple[bool, str]:
+        """Table large : cd_nom, cd_ref, puis une colonne 0/1 par couche source.
+
+        new_pairs : ensemble de (cd_nom, couche_source) du run.
+        ref_of : {cd_nom (str): cd_ref (str)}.
+        """
+        fixed = {"fid", "cd_nom", "cd_ref"}
+        kept = set()
+        if mode == "append":
+            old = LayerUtils.load_from_gpkg(gpkg_path, name)
+            if old is not None:
+                cols = [f.name() for f in old.fields()
+                        if f.name() not in fixed
+                        and f.name() not in run_layers]
+                for feat in old.getFeatures():
+                    for col in cols:
+                        if feat[col] == 1:
+                            kept.add((int(feat["cd_nom"]), col))
+        all_pairs = kept | set(new_pairs)
+        layers = sorted({c for _, c in all_pairs} | set(run_layers))
+        by_cd = {}
+        for cd, couche in all_pairs:
+            by_cd.setdefault(cd, set()).add(couche)
+
+        mem = QgsVectorLayer("None", name, "memory")
+        fields = [QgsField("cd_nom", QMetaType.Type.Int),
+                  QgsField("cd_ref", QMetaType.Type.QString)]
+        fields += [QgsField(c, QMetaType.Type.Int) for c in layers]
+        mem.dataProvider().addAttributes(fields)
+        mem.updateFields()
+
+        feats = []
+        for cd in sorted(by_cd):
+            feat = QgsFeature(mem.fields())
+            feat.setAttributes([cd, ref_of.get(str(cd), str(cd))]
+                               + [1 if c in by_cd[cd] else 0 for c in layers])
+            feats.append(feat)
+        mem.dataProvider().addFeatures(feats)
+
+        return LayerUtils.save_to_gpkg(mem, gpkg_path)

@@ -37,7 +37,7 @@ def collect_cdnom_from_config(layer_config: list) -> list:
 
 def collect_cdnom_sources(layer_config: list) -> dict:
     """Provenance des cd_nom : {colonne: {cd_nom, ...}}, une colonne par couche.
-    Nom de colonne = 'src_' + nom de la couche nettoyé."""
+    Nom de colonne = {nom_couche: {cd_nom, ...}}."""
     names = {}    # layer_id -> colonne
     sources = {}  # colonne -> codes
     for config in layer_config:
@@ -49,7 +49,7 @@ def collect_cdnom_sources(layer_config: list) -> dict:
             continue
         lid = layer.id()
         if lid not in names:
-            base = "src_" + re.sub(r"\W+", "_", layer.name()).strip("_")
+            base = re.sub(r"\W+", "_", layer.name()).strip("_")
             col, n = base, 2
             while col in sources:
                 col = f"{base}_{n}"
